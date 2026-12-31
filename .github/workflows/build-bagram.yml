@@ -12,12 +12,21 @@ on:
           - standalone
           - debug
 
+concurrency:
+  group: bagram-build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 90
 
     steps:
+      - name: Free disk space for Android build
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android/sdk/ndk/25.* /usr/local/lib/android/sdk/ndk/26.* || true
+          df -h
+
       - name: Checkout repository with submodules
         uses: actions/checkout@v4
         with:
@@ -30,15 +39,22 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Setup Android SDK 36
-        uses: android-actions/setup-android@v3
-        with:
-          api-level: 36
-
-      - name: Install Android SDK packages
+      - name: Install Android SDK 36 & NDK 27.2.12479018
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDK_MANAGER="$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n1)"
+          if [ -z "$SDK_MANAGER" ]; then
+            echo "sdkmanager not found!"
+            exit 1
+          fi
+          echo "Using sdkmanager: $SDK_MANAGER"
+          yes | "$SDK_MANAGER" --licenses > /dev/null || true
+          "$SDK_MANAGER" "platform-tools" "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          echo "$(dirname "$SDK_MANAGER")" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
 
       - name: Setup Gradle 9.9.2
         uses: gradle/actions/setup-gradle@v4
@@ -53,11 +69,10 @@ jobs:
 
       - name: Build Bagram APK
         run: |
-          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
           if [ "${{ inputs.variant }}" = "debug" ]; then
-            gradle --no-daemon --parallel :TMessagesProj_App:assembleAfatDebug --stacktrace
+            gradle --no-daemon --parallel -Dorg.gradle.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=1g" :TMessagesProj_App:assembleAfatDebug --stacktrace
           else
-            gradle --no-daemon --parallel :TMessagesProj_AppStandalone:assembleAfatStandalone --stacktrace
+            gradle --no-daemon --parallel -Dorg.gradle.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=1g" :TMessagesProj_AppStandalone:assembleAfatStandalone --stacktrace
           fi
 
       - name: Upload APK artifact
